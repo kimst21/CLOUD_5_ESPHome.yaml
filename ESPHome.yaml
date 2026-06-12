@@ -1,0 +1,289 @@
+substitutions:
+  name: esp32-tts                    # ESPHome 장치 ID (HA 엔티티명에 사용됨)
+  friendly_name: ESP32 TTS Speaker   # HA 대시보드 표시 이름
+
+esphome:
+  name: ${name}
+  friendly_name: ${friendly_name}
+  on_boot:
+    priority: -100                   # 낮은 우선순위 = 모든 초기화 완료 후 실행
+    then:
+      - delay: 30s                   # WiFi + HA API 연결 안정화 대기
+      - lambda: |-
+          id(system_ready) = true;   # 준비 플래그 설정 (버튼 동작 허용)
+      - logger.log: "System READY"
+
+esp32:
+  board: esp32-s3-devkitc-1         # ESP32-S3 개발보드
+  framework:
+    type: esp-idf                    # Arduino보다 안정적, PSRAM 필수 시 권장
+
+psram:
+  mode: quad                         # Quad SPI = 4선 병렬, 약 40MB/s
+  speed: 80MHz                       # I2S 오디오 버퍼링에 필요한 외부 메모리
+
+logger:
+  level: WARN                        # INFO 이하 로그 억제 → 시리얼 부하 감소
+  logs:
+    speaker: ERROR                   # I2S 스피커 디버그 로그 억제
+    media_player: ERROR              # TTS 재생 상태 로그 억제
+
+api:
+  reboot_timeout: 0s                 # HA 연결 끊겨도 재부팅 안 함 (안정성)
+
+ota:
+  - platform: esphome               # WiFi OTA 업데이트 활성화
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  fast_connect: true                 # SSID 스캔 생략 → 연결 속도 향상
+  power_save_mode: none              # WiFi 절전 비활성화 → I2S 오디오 끊김 방지
+  reboot_timeout: 0s                 # WiFi 실패해도 재부팅 안 함
+
+  manual_ip:                         # 고정 IP → HA에서 항상 같은 주소로 접근
+    static_ip: 192.168.219.135
+    gateway: 192.168.219.1
+    subnet: 255.255.255.0
+    dns1: 192.168.219.1
+
+captive_portal:                      # WiFi 실패 시 AP 모드로 설정 화면 제공
+
+globals:
+  - id: system_ready                 # 부팅 완료 여부 플래그
+    type: bool
+    restore_value: no                # 재부팅 시 항상 false로 초기화
+    initial_value: "false"           # 30초 대기 후 true로 변경됨
+
+# ==========================================
+# I2C 버스 (OLED 디스플레이용)
+# ==========================================
+i2c:
+  sda: GPIO8                         # I2C 데이터 핀
+  scl: GPIO9                         # I2C 클럭 핀
+  scan: true                         # 부팅 시 I2C 기기 자동 스캔 (디버깅용)
+  id: bus_a
+  frequency: 400kHz                  # Fast mode = SSD1306 최대 지원 속도
+
+# ==========================================
+# OLED 디스플레이용 폰트
+# ==========================================
+font:
+  - file: "gfonts://Roboto"
+    id: roboto_24
+    size: 24                         # POSE!/DANGER/SAFE 표시용
+  - file: "gfonts://Roboto"
+    id: roboto_20
+    size: 20                         # READY/Thinking 표시용
+  - file: "gfonts://Roboto"
+    id: roboto_48
+    size: 48                         # 카운트다운 2/1/0 대형 표시용
+
+# ==========================================
+# SSD1306 OLED 디스플레이 (128x64)
+# ==========================================
+display:
+  - platform: ssd1306_i2c
+    model: "SSD1306 128x64"
+    address: 0x3C                    # SSD1306 기본 I2C 주소
+    id: oled_display
+    update_interval: 0.5s            # 0.5초마다 화면 갱신
+    lambda: |-
+      // 부팅 중 (system_ready = false)
+      if (!id(system_ready)) {
+        it.printf(64, 32, id(roboto_20), TextAlign::CENTER, "Starting...");
+        return;
+      }
+
+      // HA text_sensor에서 상태값 실시간 수신
+      std::string status = id(safety_status).state;
+      std::string countdown = id(countdown_text).state;
+
+      // 카운트다운 값이 있으면 최우선 표시 (2→1→0)
+      if (!countdown.empty() && countdown != "unknown") {
+        it.printf(64, 32, id(roboto_48), TextAlign::CENTER, countdown.c_str());
+      }
+      // 대기 상태
+      else if (status.empty() || status == "unknown" || status == "READY") {
+        it.printf(64, 32, id(roboto_20), TextAlign::CENTER, "READY");
+      }
+      // 촬영 준비 상태
+      else if (status == "POSE") {
+        it.printf(64, 32, id(roboto_24), TextAlign::CENTER, "POSE!");
+      }
+      // AI 분석 중
+      else if (status == "THINKING") {
+        it.printf(64, 32, id(roboto_20), TextAlign::CENTER, "Thinking...");
+      }
+      // 사람 감지 위험
+      else if (status == "DANGER") {
+        it.printf(64, 32, id(roboto_24), TextAlign::CENTER, "DANGER");
+      }
+      // 안전 확인
+      else if (status == "SAFE") {
+        it.printf(64, 32, id(roboto_24), TextAlign::CENTER, "SAFE");
+      }
+      else {
+        it.printf(64, 32, id(roboto_20), TextAlign::CENTER, "READY");
+      }substitutions:
+  name: esp32-tts
+  friendly_name: ESP32 TTS Speaker
+
+esphome:
+  name: ${name}
+  friendly_name: ${friendly_name}
+  on_boot:
+    priority: -100
+    then:
+      - delay: 30s
+      - lambda: |-
+          id(system_ready) = true;
+      - logger.log: "System READY"
+  platformio_options:
+    build_flags:
+      - -Os
+      - -DBOARD_HAS_PSRAM
+    build_unflags:
+      - -O2
+
+esp32:
+  board: esp32-s3-devkitc-1
+  framework:
+    type:
+
+# ==========================================
+# HA 상태값 수신 (OLED 표시용)
+# ==========================================
+text_sensor:
+  - platform: homeassistant
+    id: safety_status
+    entity_id: input_text.vision_safety_status
+    # READY/POSE/THINKING/DANGER/SAFE 값을 HA에서 실시간 수신
+
+  - platform: homeassistant
+    id: countdown_text
+    entity_id: input_text.countdown
+    # 카운트다운 값 (2/1/0/"") HA에서 실시간 수신
+# ==========================================
+# 서보모터 PWM 출력 (도어 잠금)
+# ==========================================
+output:
+  - platform: ledc                   # ESP32 하드웨어 PWM
+    pin: GPIO41                      # 서보 신호 핀
+    id: servo_pwm
+    frequency: 50Hz                  # 서보모터 표준 주파수 (20ms 주기)
+
+servo:
+  - id: door_servo
+    output: servo_pwm
+
+number:
+  - platform: template
+    name: "Door Lock Position"
+    id: door_position
+    min_value: 0                     # 열림 위치 (0도)
+    max_value: 180                   # 잠금 위치 (180도)
+    step: 1
+    optimistic: true                 # HA에 즉시 상태 반영
+    set_action:
+      - servo.write:
+          id: door_servo
+          # 0~180도를 -1.0~+1.0 범위로 변환 (ESPHome servo 규격)
+          level: !lambda 'return (x / 180.0) * 2.0 - 1.0;'
+
+# ==========================================
+# WS2812B NeoPixel LED (상태 표시)
+# ==========================================
+light:
+  - platform: esp32_rmt_led_strip
+    pin: GPIO4                       # NeoPixel 데이터 핀
+    num_leds: 10                     # LED 개수
+    rgb_order: GRB                   # WS2812B 색상 순서 (Green-Red-Blue)
+    chipset: ws2812
+    name: "NeoPixel RGB Light"
+    restore_mode: ALWAYS_OFF         # 재부팅 시 항상 꺼진 상태로 시작
+
+# ==========================================
+# VA Start Button (비전 분석 트리거)
+# ==========================================
+binary_sensor:
+  - platform: gpio
+    pin:
+      number: GPIO7
+      mode: INPUT_PULLUP             # 내부 풀업 저항 사용
+      inverted: true                 # LOW 액티브 (버튼 누르면 LOW = true)
+    name: "VA Start Button"
+    filters:
+      - delayed_on: 50ms             # 50ms 이상 눌려야 인식 (채터링 방지)
+      - delayed_off: 50ms            # 50ms 이상 떼야 OFF 인식
+    on_press:
+      - logger.log: "Button pressed"
+      - if:
+          condition:
+            lambda: 'return id(system_ready);'   # 부팅 완료 확인
+          then:
+            - logger.log: "Calling script"
+            - homeassistant.service:
+                service: script.vision_pipeline_run
+                # HA 스크립트 직접 호출 → 전체 파이프라인 시작
+          else:
+            - logger.log: "System not ready yet" # 30초 이내 버튼 무시
+
+  - platform: status
+    name: "ESP32 TTS Status"         # HA에서 ESP32 온라인 여부 확인
+
+# ==========================================
+# I2S 오디오 버스 (MAX98357 앰프)
+# ==========================================
+i2s_audio:
+  - id: bus_out
+    i2s_lrclk_pin: GPIO6             # LR 클럭 (채널 선택)
+    i2s_bclk_pin: GPIO16             # 비트 클럭
+
+# ==========================================
+# I2S 스피커 출력
+# ==========================================
+speaker:
+  - platform: i2s_audio
+    id: speaker_out
+    i2s_audio_id: bus_out
+    i2s_dout_pin: GPIO14             # 데이터 출력 핀 → MAX98357 DIN
+    dac_type: external               # 외부 DAC (MAX98357) 사용
+    sample_rate: 16000               # 16kHz = Google TTS 출력과 일치
+    bits_per_sample: 16bit           # 16비트 오디오
+    channel: mono                    # 단일 채널 (MAX98357 기본값)
+    buffer_duration: 500ms           # 오디오 버퍼 크기 (끊김 방지)
+
+# ==========================================
+# TTS 미디어 플레이어
+# ==========================================
+media_player:
+  - platform: speaker
+    id: tts_player
+    name: "ESP32 TTS Speaker"
+    announcement_pipeline:
+      speaker: speaker_out           # TTS 전용 파이프라인 (일반 재생과 분리)
+    on_play:
+      - logger.log: "TTS playback started"
+    on_idle:
+      - logger.log: "TTS playback finished"
+
+# ==========================================
+# 시스템 모니터링 센서
+# ==========================================
+sensor:
+  - platform: wifi_signal
+    name: "ESP32 TTS WiFi Signal"
+    update_interval: 60s             # 1분마다 WiFi 신호 강도 HA에 보고
+
+  - platform: uptime
+    name: "ESP32 Uptime"
+    update_interval: 60s             # 1분마다 가동 시간 HA에 보고
+
+  - platform: template
+    name: "ESP32 Free Heap"
+    lambda: |-
+      return heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+      // 내부 SRAM 잔량 (메모리 누수 감지용)
+    update_interval: 10s
+    unit_of_measurement: "bytes"
